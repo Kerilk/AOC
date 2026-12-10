@@ -35,7 +35,7 @@ Costs = {
 PP = {
   '#' => '█',
   '.' => ' ',
-  '|' => '|',
+  '|' => '│',
   '-' => '─',
   'F' => '┌',
   '7' => '┐',
@@ -70,7 +70,7 @@ loop do
   (0...g.row_count).each { |i|
     (0...g.column_count).each { |j|
       next if g[i, j] != '.'
-      coords = Complex.rect(i, j)
+      coords = Complex(i, j)
       c = if (p = in_pipes[g, coords]).size == 2
         OpensToSym[p]
       elsif newc = OpensToSym[open_set[g, coords]]
@@ -86,3 +86,47 @@ end
 print[g]
 p cost[g]
 
+traverse = lambda do |grid, coords, in_dir|
+  s_coords = coords
+  while (c = grid[*coords.rect]) != '.'
+    out_dir = (Opens[c] - [in_dir]).first
+    in_dir = Opp[out_dir]
+    coords = coords + Dirs[out_dir]
+    raise "Cycle!" if s_coords == coords
+  end
+  pipes = in_pipes[grid, coords]
+  new_dirs = (pipes.size == 2 ? pipes : open_set[grid, coords]).to_a - [in_dir]
+  [coords, in_dir, new_dirs]
+end
+
+fix_graph = lambda do |g|
+  empty = g.each_with_index.find_all { |e, i, j| e == '.' }.size
+  start = g.each_with_index.find { |e, i, j| e == '.' && in_pipes[g, Complex(i, j)].size == 1 }
+  start_coords = Complex(*start[1..2])
+  pipe_dir = in_pipes[g, Complex(start_coords)].first
+  to_fix = traverse[g, start_coords + Dirs[pipe_dir], Opp[pipe_dir]]
+  path = [to_fix]
+  while path.size < empty
+    path.size
+    if path.last.first == start_coords || path.last.last.empty? # loop || dead end
+      p, _, _ = *path.pop
+      g[*p.rect] = '.'
+      raise "error" if path.empty?
+    else # search continuation
+      p, in_dir, opens = *path.last
+      out_dir = opens.first
+      g[*p.rect] = OpensToSym[Set[in_dir, out_dir]]
+      opens.delete(out_dir)
+      to_fix = traverse[g, p + Dirs[out_dir], Opp[out_dir]]
+      path << to_fix
+    end
+    puts '--------------------------------------------------------------------'
+    print[g]
+  end
+  p, in_dir, opens = *path.last
+  g[*p.rect] = OpensToSym[in_pipes[g, p]]
+end
+
+fix_graph[g]
+print[g]
+p cost[g]
