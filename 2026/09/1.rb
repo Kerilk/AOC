@@ -42,91 +42,164 @@ PP = {
   'L' => '└',
   'J' => '┘',
 }
-beautify     = lambda { |char| PP[char] }
-print_raw    = lambda { |grid| puts grid.row_vectors.map { |l| l.to_a.join }.join("\n") }
-print        = lambda { |grid| puts grid.row_vectors.map { |l| l.to_a.map(&beautify).join }.join("\n") }
-cost         = lambda { |grid| grid.each_with_index.sum { |c, i, j| Costs[c] * (1 + i + j*1000) } }
-grid_include = lambda { |grid, coords| 0 <= coords.real && coords.real < grid.row_count && 0 <= coords.imag && coords.imag < grid.column_count }
-char         = lambda do |grid, position, direction|
-   coords = position + Dirs[direction]
-   grid_include[grid, coords] ? grid[*coords.rect] : nil
+def print_grid(grid)
+  puts grid.row_vectors.map { |l| l.to_a.map { |c| PP[c] }.join }.join("\n")
 end
-can_go       = lambda do |grid, position, direction|
-  c = char[grid, position, direction]
+def cost(grid)
+   grid.each_with_index.sum { |c, i, j| Costs[c] * (1 + i + j*1000) }
+end
+def grid_include?(grid, coords)
+  0 <= coords.real && coords.real < grid.row_count && 0 <= coords.imag && coords.imag < grid.column_count
+end
+def char(grid, position, direction)
+  coords = position + Dirs[direction]
+  grid_include?(grid, coords) ? grid[*coords.rect] : nil
+end
+def empty_halo(grid, position)
+  Dirs.keys.select { |dir| char(grid, position, dir) == '.' }.map { |dir| position + Dirs[dir] }
+end
+def can_go?(grid, position, direction)
+  c = char(grid, position, direction)
   c && Opens[c].include?(Opp[direction])
 end
-open_set     = lambda { |grid, coords| Dirs.keys.select(&can_go.curry[grid, coords]).to_set }
-in_pipes     = lambda do |grid, coords|
-  open_set[grid, coords].select do |direction|
-    c = char[grid, coords, direction]
+def open_set(grid, coords)
+  Dirs.keys.select(&method(:can_go?).curry[grid, coords]).to_set
+end
+def in_pipes(grid, coords)
+  open_set(grid, coords).select do |direction|
+    c = char(grid, coords, direction)
     c != '#' && c != '.'
   end.to_set
+end
+def forced_pos(grid, set)
+  set.filter_map { |coords|
+    if (p = in_pipes(grid, coords)).size == 2
+      [coords, OpensToSym[p]]
+    elsif (newc = OpensToSym[open_set(grid, coords)]) && newc != '.'
+      [coords, newc]
+    else
+      nil
+    end
+  }.to_set
 end
 
 g = Matrix[*File.read('input').lines.map(&:chomp).map(&:chars)]
 
-loop do
-  found = false
-  (0...g.row_count).each { |i|
-    (0...g.column_count).each { |j|
-      next if g[i, j] != '.'
-      coords = Complex(i, j)
-      c = if (p = in_pipes[g, coords]).size == 2
-        OpensToSym[p]
-      elsif newc = OpensToSym[open_set[g, coords]]
-        newc
-      else
-        nil
-      end
-      g[i, j], found = c, true if c && c != '.'
-    }
-  }
-  break if !found
-end
-print[g]
-p cost[g]
+CYCLE_LENGTH = g.count { |e| e != '#' }
 
-traverse = lambda do |grid, coords, in_dir|
+to_explore = g.each_with_index.find_all { |e, _, _| e == '.' }.map { |_, i, j| i + j*1i }.to_set
+size = to_explore.size
+new_size = 0
+while size != new_size
+  size = new_size
+  forced = forced_pos(g, to_explore)
+  forced.each { |coords, c| g[*coords.rect] = c }
+  to_explore -= forced.map(&:first)
+  new_size = to_explore.size
+end
+#print_grid(g)
+p cost(g)
+
+# Find remaining connected empty patches
+patches = []
+to_group = g.each_with_index.find_all { |e, _, _| e == '.' }.map { |_, i, j| i + j*1i }.to_set
+while !to_group.empty?
+  patch = Set[to_group.first]
+  q = patch.dup
+  while !q.empty?
+    pos = q.first
+    q.delete(pos)
+    inter = to_group & empty_halo(g, pos)
+    q.merge(inter)
+    patch.merge(inter)
+    to_group -= inter
+  end
+  patches << patch
+end
+
+# DFS of legal combinations in a small patch
+# All positions populated, all pipes correctly connected
+def get_candidates(grid, set)
+  if set.size == 0
+    [Set.new]
+  else
+    pos = set.first
+    pipes = in_pipes(grid, pos)
+    if pipes.size > 2 # Invalid configuration
+      []
+    else
+      new_set = set - [pos]
+      if pipes.size == 2
+        [pipes]
+      elsif pipes.size == 1
+        pipes.to_a.product((open_set(grid, pos) - pipes).to_a).map(&:to_set)
+      else
+        open_set(grid, pos).to_a.combination(2).map(&:to_set)
+      end.filter_map do |ends|
+        if c = OpensToSym[ends]
+          grid[*pos.rect] = c
+          candidates = get_candidates(grid, new_set)
+          grid[*pos.rect] = '.'
+          !candidates.empty? && candidates.map { |candidate| candidate + Set[[pos, c]] }
+        else
+          nil
+        end
+      end.flatten
+    end
+  end
+end
+
+# Compute the length of a cycle or nil if it is broken
+def cycle_length(grid, coords)
   s_coords = coords
-  while (c = grid[*coords.rect]) != '.'
+  c = grid[*coords.rect]
+  in_dir = Opens[c].first
+  length = 0
+  loop do
+    return nil if c == '.'
+    c = grid[*coords.rect]
     out_dir = (Opens[c] - [in_dir]).first
     in_dir = Opp[out_dir]
     coords = coords + Dirs[out_dir]
-    raise "Cycle!" if s_coords == coords
+    length += 1
+    break if s_coords == coords
   end
-  pipes = in_pipes[grid, coords]
-  new_dirs = (pipes.size == 2 ? pipes : open_set[grid, coords]).to_a - [in_dir]
-  [coords, in_dir, new_dirs]
+  length
 end
 
-fix_graph = lambda do |g|
-  empty = g.each_with_index.find_all { |e, i, j| e == '.' }.size
-  start = g.each_with_index.find { |e, i, j| e == '.' && in_pipes[g, Complex(i, j)].size == 1 }
-  start_coords = Complex(*start[1..2])
-  pipe_dir = in_pipes[g, Complex(start_coords)].first
-  to_fix = traverse[g, start_coords + Dirs[pipe_dir], Opp[pipe_dir]]
-  path = [to_fix]
-  while path.size < empty
-    path.size
-    if path.last.first == start_coords || path.last.last.empty? # loop || dead end
-      p, _, _ = *path.pop
-      g[*p.rect] = '.'
-      raise "error" if path.empty?
-    else # search continuation
-      p, in_dir, opens = *path.last
-      out_dir = opens.first
-      g[*p.rect] = OpensToSym[Set[in_dir, out_dir]]
-      opens.delete(out_dir)
-      to_fix = traverse[g, p + Dirs[out_dir], Opp[out_dir]]
-      path << to_fix
-    end
-    puts '--------------------------------------------------------------------'
-    print[g]
+# For each patch, find all solutions of patch that do not violate local constraints
+# and do not directly introduce loops. Removing cycles halves the time.
+to_explore = patches.map do |patch|
+  get_candidates(g, patch).reject do |candidate|
+    candidate.each { |coords, c| g[*coords.rect] = c }
+    res = candidate.any? { |coords, _| (l = cycle_length(g, coords)) && l != CYCLE_LENGTH }
+    candidate.each { |coords, c| g[*coords.rect] = '.' }
+    res
   end
-  p, in_dir, opens = *path.last
-  g[*p.rect] = OpensToSym[in_pipes[g, p]]
 end
 
-fix_graph[g]
-print[g]
-p cost[g]
+# DFS of the patches combination, with early stop if a cycle is found
+def find_patch_set(grid, patches)
+  if patch = patches.first
+    patch.each { |candidate|
+      candidate.each { |coords, c| grid[*coords.rect] = c }
+      next if candidate.any? { |coords, _| (l = cycle_length(grid, coords)) && l != CYCLE_LENGTH }
+      find_patch_set(grid, patches[1..-1])
+      candidate.each { |coords, c| grid[*coords.rect] = '.' }
+    }
+  else
+    _, pi, pj = grid.each_with_index.find { |e, i, j| e != '#' }
+    throw(:found, true) if CYCLE_LENGTH == cycle_length(grid, Complex(pi, pj))
+  end
+end
+
+res = catch(:found) do
+  find_patch_set(g, to_explore)
+  false
+end
+
+raise "Not found!" unless res
+
+#puts '--------------------------------------------------------------------'
+#print_grid(g)
+p cost(g)
